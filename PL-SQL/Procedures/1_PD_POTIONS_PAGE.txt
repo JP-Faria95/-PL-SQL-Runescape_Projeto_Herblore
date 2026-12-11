@@ -1,0 +1,80 @@
+/* Nessa procedure, centralizei a chamada da API da skill Herblore que reúne informações de cada receita de poções disponíveis no jogo.
+A resposta usa o formato Lua, que foi tratado para extrair parcialmente trechos em blocos, de acordo com o tipo da poção.
+Os blocos são enviados para outra procedure que faz o tratamento textual, buscando extrair informações para preencher as tabelas do projeto.
+Ainda, a procedure chama outras procedures auxilares, que complementam os registros de cada item, receita e materiais da skill Herblore. */
+
+create or replace PROCEDURE PD_POTIONS_PAGE AS
+-- VARIÁVEIS --
+
+V_API_LINK UTL_HTTP.REQ;          -- REALIZA A REQUISIÇÃO DIRETAMENTE AO ENDPOINT DA API
+V_API_RESP UTL_HTTP.RESP;         -- RECEBE A RESPOSTA DA REQUISIÇÃO
+V_API_TEXT_TEMP VARCHAR2(32767);  -- ARMAZENA TEMPORARIAMENTE AS RESPOSTAS LIDAS EM CADA CHAMADA
+V_API_TEXT_FULL CLOB;             -- ARMAZENA O TEXTO COMPLETO EM JSON RECEBIDO PELA CHAMADA
+V_API_TEXT_LUA CLOB;              -- ARMAZENA SOMENTE O TRECHO EM FORMATO 'LUA' DO TEXTO COMPLETO
+BEGIN
+    
+    -- SETANDO O LOCAL E ACESSO DA ORACLE WALLET
+    UTL_HTTP.SET_WALLET('file:C:/app/wallets/runescape_wallet', 'jp_1kin_');
+    
+    -- CONSUMINDO A API DA RUNESCAPE WIKI ATRAVÉS DA REQUISIÇÃO
+     V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://runescape.wiki/api.php?action=query&prop=revisions&titles=Module:Skill_calc/Herblore/data&rvprop=content&format=json', 'GET');
+     
+    -- SETAMOS HEADERS PARA IDENTIFICAÇÃO DURANTE A REQUISIÇÃO
+    UTL_HTTP.SET_HEADER(
+        V_API_LINK,
+        'User-Agent',
+        'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+    );
+    
+    -- TRAZENDO A RESPOSTA DA CHAMADA, AINDA SEM LEITURA
+    V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_FULL, TRUE);
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_LUA, TRUE);
+    
+    BEGIN
+        -- UTILIZANDO UM LOOP PARA LER A RESPOSTA, ARMAZENANDO NA VARIAVEL CLOB 'V_API_TEXT'
+        LOOP
+            UTL_HTTP.READ_TEXT(V_API_RESP, V_API_TEXT_TEMP);
+            DBMS_LOB.WRITEAPPEND(V_API_TEXT_FULL, LENGTH(V_API_TEXT_TEMP), V_API_TEXT_TEMP);
+        END LOOP;
+        
+    EXCEPTION
+        -- FINALIZANDO A RESPOSTA QUANDO O BODY CHEGAR AO FIM OU QUALQUER ERRO OCORRER
+        WHEN UTL_HTTP.END_OF_BODY THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            
+        WHEN OTHERS THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            RAISE;
+    END;
+    
+    -- EXTRAINDO O TRECHO ESPECÍFICO EM 'LUA' DA RESPOSTA JSON
+    SELECT JSON_VALUE(V_API_TEXT_FULL,'$.query.pages.*.revisions[0]."*"' RETURNING CLOB) INTO V_API_TEXT_LUA FROM DUAL;
+    
+    -- STANDARD POTIONS
+    PD_POTIONS_GET_TEXT(V_API_TEXT_LUA, 'standard');
+    
+    -- UNFINISHED POTIONS
+    PD_POTIONS_GET_TEXT(V_API_TEXT_LUA, 'unfinished');
+    
+    -- COMBINATIONS POTIONS
+    PD_POTIONS_GET_TEXT(V_API_TEXT_LUA, 'combinations');
+    
+    -- JUJU POTIONS
+    PD_POTIONS_GET_TEXT(V_API_TEXT_LUA, 'juju');
+    
+    -- POWERBURST POTIONS
+    --PD_POTIONS_GET_TEXT(V_API_TEXT_LUA, 'powerburst');
+    
+    -- BUSCA O IDWIKI DOS ITENS
+    PD_ITEM_GET_IDWIKI();
+    
+    -- BUSCA O EXAMINE DOS ITENS
+    PD_ITEM_GET_EXAMINE();
+    
+    -- BUSCA O PRICE DOS ITENS
+    PD_ITEM_GET_PRICE();
+    
+END PD_POTIONS_PAGE;

@@ -1,0 +1,38 @@
+/* Nessa procedure, é realizado o tratamento para carregamento de dados na tabela 'herblore_item'.
+A procedure recebe como parâmetro o nome do item e retorna o id_item gerado após o insert.
+É verificado se aquele item já consta na tabela, se positivo (count = 1), a procedure busca o id_item e o retorna na saída DBMS.
+Se negativo, ocorre o insert do novo item, retornando o novo id_item também na saída DBMS. */ 
+
+create or replace PROCEDURE PD_HERBLORE_ITEM_INSERT (V_ITEM_NAME IN VARCHAR2, V_ITEM_ID OUT NUMBER) AS
+V_ITEM_EXISTE NUMBER;    -- 1 OU 0 PARA POSITIVO OU NEGATIVO PARA EXISTÊNCIA DO ITEM NA TABELA
+V_ITEM_NAME_AJUSTADO HERBLORE_ITEM.ITEM %TYPE;
+
+BEGIN
+    V_ITEM_NAME_AJUSTADO := V_ITEM_NAME;
+    -- ADICIONA A DOSE '3' PARA O ITEM GUTHIX BALANCE UNFINISHED POR QUESTÕES ESTRUTURAIS DO ENDPOINT DA WIKI
+    IF V_ITEM_NAME = 'Guthix balance (unfinished)' THEN
+        V_ITEM_NAME_AJUSTADO :=  'Guthix balance (unfinished) (3)';
+    END IF;
+  
+    -- VERIFICANDO SE O ITEM INFORMADO JÁ EXISTE NA TABELA HERBLORE_ITEM
+    SELECT COUNT(*) INTO V_ITEM_EXISTE FROM HERBLORE_ITEM WHERE ITEM = V_ITEM_NAME_AJUSTADO;
+  
+    -- ITEM EXISTE
+    IF V_ITEM_EXISTE = 1 THEN
+        -- BUSCA O ID DO ITEM
+        SELECT ID_ITEM INTO V_ITEM_ID FROM HERBLORE_ITEM WHERE ITEM = V_ITEM_NAME_AJUSTADO;
+        DBMS_OUTPUT.PUT_LINE(V_ITEM_NAME_AJUSTADO || ' JÁ REGISTRADO NA TABELA "HERBLORE_ITEM" COM O ID ' || V_ITEM_ID);
+        --RAISE_APPLICATION_ERROR(-20999,'ITEM INFORMADO JÁ ESTÁ REGISTRADO NA TABELA "HERBLORE_ITEM"');
+  
+    -- ITEM NÃO EXISTE
+    ELSE
+        INSERT INTO HERBLORE_ITEM (ITEM) VALUES (V_ITEM_NAME_AJUSTADO) RETURNING ID_ITEM INTO V_ITEM_ID;
+        DBMS_OUTPUT.PUT_LINE(V_ITEM_NAME ||' ADICIONADO NA TABELA "HERBLORE_ITEM"');
+    END IF;  
+
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('ERRO: ' || SQLCODE || ' ' || SQLERRM);
+        RAISE;
+        
+END PD_HERBLORE_ITEM_INSERT;

@@ -1,0 +1,138 @@
+create or replace PROCEDURE PD_ITEM_GET_PRICE
+/* Essa procedure tem como função buscar os preços dos itens negociáveis do banco de dados.
+Ela funciona em duas etapas, utilizando duas APIS diferentes, que trazem informações para preencher
+as colunas de preços dos itens na tabela 'herblore_item_price'.
+Na primeira etapa, a API da weirdgloop responde com valores dos preços de mercado, com a resposta,
+atualizamos as colunas referentes ao 'market_price'.
+Na segunda etapa, a API do grande exchange é utilizada e responde com valores dos maiores e menores preços
+dos itens, e assim é possível atualizar na tabela, as colunas referentes aos 'low_price' e 'high_price'.
+*/
+AS
+V_API_LINK                    UTL_HTTP.REQ;
+V_API_RESP                    UTL_HTTP.RESP;
+V_API_TEXT_TEMP               VARCHAR2(4000);
+V_API_TEXT_TEMP_BEGIN         NUMBER;
+V_API_TEXT_TEMP_END           NUMBER;
+V_API_TEXT_TEMP_SIZE          NUMBER;
+V_API_TEXT_PRICE              VARCHAR(30);
+V_API_RESP_FULL               CLOB;
+V_API_RESP_FULL_AUX           VARCHAR2(32767);
+V_API_RESP_JSON               JSON_OBJECT_T;
+V_API_RESP_JSON_DATA          JSON_OBJECT_T;
+V_API_RESP_JSON_DATA_ITEM     JSON_OBJECT_T;
+V_ITEM_PRICE_LOW              NUMBER;
+V_ITEM_PRICE_HIGH             NUMBER;
+
+
+BEGIN
+    -- SETANDO O LOCAL E ACESSO DA ORACLE WALLET
+    UTL_HTTP.SET_WALLET('file:C:/app/wallets/runescape_wallet', 'jp_1kin_');
+    --UTL_HTTP.SET_PERSISTENT_CONN_SUPPORT(FALSE);
+
+    /* =========================================================== //    
+    // BLOCO 1: API DA WEIRDGLOOP PARA BUSCAR O MARKET PRICE ATUAL //
+    // =========================================================== */
+    
+    -- PERCORRENDO OS ITENS NEGOCIÁVEIS
+    FOR ITEM IN (
+        SELECT ID_ITEM,
+               ID_ITEM_WIKI
+        FROM HERBLORE_ITEM
+        WHERE TRADEABLE = 1)
+    LOOP
+
+        -- CONSUMINDO A API
+        V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://api.weirdgloop.org/exchange/history/rs/latest?id='|| ITEM.ID_ITEM_WIKI,'GET');
+
+        -- IDENTIFICAÇÃO DA REQUISIÇÃO
+        UTL_HTTP.SET_HEADER(
+            V_API_LINK,
+            'User-Agent',
+            'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+        );
+
+        -- RECEBENDO A RESPOSTA
+        V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+
+        -- LENDO O RETORNO
+        UTL_HTTP.READ_TEXT(V_API_RESP,V_API_TEXT_TEMP);
+        V_API_TEXT_TEMP_BEGIN := INSTR(V_API_TEXT_TEMP, 'price":', 1);
+        V_API_TEXT_TEMP_BEGIN := V_API_TEXT_TEMP_BEGIN + 7;
+        V_API_TEXT_TEMP_END := INSTR(V_API_TEXT_TEMP, ',', V_API_TEXT_TEMP_BEGIN);
+        V_API_TEXT_TEMP_SIZE := V_API_TEXT_TEMP_END - V_API_TEXT_TEMP_BEGIN;
+        V_API_TEXT_PRICE := SUBSTR(V_API_TEXT_TEMP, V_API_TEXT_TEMP_BEGIN, V_API_TEXT_TEMP_SIZE);
+        V_API_TEXT_PRICE := TO_NUMBER(V_API_TEXT_PRICE,'99999999D99', 'NLS_NUMERIC_CHARACTERS=''.,''');
+        
+        PD_HERBLORE_ITEM_PRICE_INSERT(ITEM.ID_ITEM, 'weirdgloop', V_API_TEXT_PRICE);
+        -- FINALIZANDO A RESPOSTA
+        UTL_HTTP.END_RESPONSE(V_API_RESP);
+
+    END LOOP;
+    
+    /* ==================================================================== //    
+    // BLOCO 2: API DO GRAND EXCHANGE PARA BUSCAR OS HIGH E LOW PRICE ATUAL //
+    // =================================================================== */
+    
+    -- CONSUMINDO A API
+    V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://prices.runescape.wiki/api/v2/rs/latest','GET');
+    
+    -- IDENTIFICAÇÃO DA REQUISIÇÃO
+    UTL_HTTP.SET_HEADER(
+        V_API_LINK,
+        'User-Agent',
+        'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+    );
+    
+    -- RECEBENDO A RESPOSTA
+    V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_RESP_FULL, TRUE);
+    
+    -- CRIAMOS UM LOOP PARA LER A RESPOSTA AOS POUCOS E IR PREENCHENDO A VARIAVEL CLOB
+    BEGIN
+        LOOP
+            UTL_HTTP.READ_TEXT(
+                V_API_RESP,
+                V_API_RESP_FULL_AUX,
+                32767
+            );
+    
+            DBMS_LOB.WRITEAPPEND(
+                V_API_RESP_FULL,
+                LENGTH(V_API_RESP_FULL_AUX),
+                V_API_RESP_FULL_AUX
+            );
+        END LOOP;
+    
+    EXCEPTION
+        WHEN UTL_HTTP.END_OF_BODY THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+    END;
+    
+    -- PARSEAMOS A RESPOSTA DA API DE CLOB PARA JSON
+    V_API_RESP_JSON := JSON_OBJECT_T.PARSE(V_API_RESP_FULL);
+    
+    -- SEPARAMOS APENAS A CHAVE 'DATA' DO JSON
+    V_API_RESP_JSON_DATA := V_API_RESP_JSON.GET_OBJECT('data');
+    
+    -- PERCORREMOS UM LOOP COM CADA ITEM DE HERBLORE_ITEM E BUSCAMOS NO JSON 'DATA'
+    FOR ITEM IN (
+        SELECT ID_ITEM, ID_ITEM_WIKI
+        FROM HERBLORE_ITEM
+        WHERE TRADEABLE = 1
+    )
+    LOOP
+        V_API_RESP_JSON_DATA_ITEM := V_API_RESP_JSON_DATA.GET_OBJECT(TO_CHAR(ITEM.ID_ITEM_WIKI));
+        
+        IF V_API_RESP_JSON_DATA_ITEM IS NOT NULL THEN
+            V_ITEM_PRICE_LOW := V_API_RESP_JSON_DATA_ITEM.GET_NUMBER('low');
+            V_ITEM_PRICE_HIGH := V_API_RESP_JSON_DATA_ITEM.GET_NUMBER('high');
+            -- CHAMAMOS A PROCEDURE DE INSERT, PASSANDO HIGH E LOW PRICE ALÉM DA IDENTIFICAÇÃO DO TIPO DE API
+            PD_HERBLORE_ITEM_PRICE_INSERT(ITEM.ID_ITEM, 'grandexchange', NULL, V_ITEM_PRICE_LOW, V_ITEM_PRICE_HIGH);
+        ELSE
+            DBMS_OUTPUT.PUT_LINE('ITEM COM ID WIKI '|| ITEM.ID_ITEM_WIKI || 'VEIO NULO DA API');
+        END IF;
+    END LOOP;
+
+END PD_ITEM_GET_PRICE;

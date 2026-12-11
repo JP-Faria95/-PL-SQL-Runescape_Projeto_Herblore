@@ -1,0 +1,70 @@
+/* Nessa procedure, o trecho do texto recebido como parâmetro, passa pelo seguinte tratamento:
+1) É feito o calculo do tamanho desse trecho, utilizando marcadores padrões da própria API, 'p.' para o início do trecho e '\np.' para o fim.
+2) Do trecho original, é retirado um novo trecho, baseado no tamanho calculado anteriormente. O novo trecho representa um tipo específico de poções.
+3) Do trecho de um tipo de poção, é então extraído um novo trecho, utilizando o marcador padrão '[' da própria API como delimitador.
+4) Esse novo trecho representa uma única poção, que é enviado para uma outra procedure. */
+
+create or replace PROCEDURE PD_POTIONS_GET_TEXT (V_API_TEXT_LUA IN CLOB, V_POTION_TYPE VARCHAR2)
+AS 
+V_API_TEXT_POTIONS CLOB;          -- ARMAZENA SOMENTE O TRECHO DE POTIONS
+V_API_TEXT_POTIONS_BEGIN NUMBER;  -- O ÍNDICE DO INICIO DO TRECHO DE TODAS AS POTIONS
+V_API_TEXT_POTIONS_END NUMBER;    -- O ÍNDICE DO FINAL DO TRECHO DE TODAS AS POTIONS
+V_API_TEXT_POTIONS_SIZE NUMBER;   -- O TAMANHO TOTAL DE CARACTERES DO TRECHO DE TODAS AS POTIONS
+V_POTION_TEXT CLOB;               -- O TRECHO COMPLETO DE UMA ÚNICA POTION
+V_POTION_TEXT_BEGIN NUMBER;       -- O ÍNDICE DO INÍCIO DO TRECHO DE UMA ÚNICA POTION
+V_POTION_TEXT_END NUMBER;         -- O ÍNDICE DO FINAL DO TRECHO DE UMA ÚNICA POTION
+V_POTION_TEXT_NEXT NUMBER;        -- O ÍNDICE DO INICÍO DA PRÓXIMA POTION
+
+BEGIN
+    -- CALCULANDO O TAMANHO DO TRECHO REFERENTE AO TIPO DE POTION INFORMADO
+    -- INICIO DO TRECHO
+    V_API_TEXT_POTIONS_BEGIN := DBMS_LOB.INSTR(V_API_TEXT_LUA, 'p.'||V_POTION_TYPE||' = {');
+    -- FINAL DO TRECHO
+    --V_API_TEXT_POTIONS_END := DBMS_LOB.INSTR(V_API_TEXT_LUA, '\np.', V_API_TEXT_POTIONS_BEGIN);
+    V_API_TEXT_POTIONS_END := DBMS_LOB.INSTR(V_API_TEXT_LUA, CHR(0)||'p.', V_API_TEXT_POTIONS_BEGIN + 1);
+    -- TAMANHO DO TRECHO
+    V_API_TEXT_POTIONS_SIZE := V_API_TEXT_POTIONS_END - V_API_TEXT_POTIONS_BEGIN;
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_POTIONS, TRUE);
+    DBMS_LOB.CREATETEMPORARY(V_POTION_TEXT, TRUE);
+    
+    -- FAZENDO A CÓPIA DO TRECHO COMPLETO DO TIPO DE POTION DE ACORDO COM O TAMANHO CALCULADO
+    DBMS_LOB.COPY(
+        dest_lob    => V_API_TEXT_POTIONS,       -- VARIAVEL LOB DESTINO
+        src_lob     => V_API_TEXT_LUA,           -- VARIAVEL LOB ORIGEM
+        amount      => V_API_TEXT_POTIONS_SIZE,  -- QUANTIDADE DE CARACTERES A SEREM COPIADOS
+        dest_offset => 1,                        -- POSIÇÃO INICIAL NO QUAL O TEXTO COPIADO SERÁ INCLUSO NA VARIAVEL LOB DESTINO
+        src_offset  => V_API_TEXT_POTIONS_BEGIN  -- POSIÇÃO INICIAL NA QUAL A CÓPIA SERÁ FEITA NA VARIAVEL LOB ORIGEM
+    );
+    
+    -- EXTRAINDO O TRECHO COMPLETO DE UMA ÚNICA POTION
+    -- INICIO DO TRECHO
+    V_POTION_TEXT_BEGIN := DBMS_LOB.INSTR(V_API_TEXT_POTIONS, '["', 1);
+    IF V_POTION_TEXT_BEGIN <> 0 THEN
+        LOOP
+            V_POTION_TEXT_NEXT := DBMS_LOB.INSTR(V_API_TEXT_POTIONS, '["', V_POTION_TEXT_BEGIN + 1);
+            IF V_POTION_TEXT_NEXT = 0 THEN
+                DBMS_LOB.COPY(
+                    DEST_LOB    => V_POTION_TEXT,
+                    SRC_LOB     => V_API_TEXT_POTIONS,
+                    AMOUNT      => DBMS_LOB.GETLENGTH(V_API_TEXT_POTIONS) - V_POTION_TEXT_BEGIN,
+                    DEST_OFFSET => 1,
+                    SRC_OFFSET  => V_POTION_TEXT_BEGIN
+                );
+                PD_POTIONS_PARSE(V_POTION_TEXT);
+                EXIT;
+            END IF;
+            DBMS_LOB.COPY(
+                DEST_LOB    => V_POTION_TEXT,
+                SRC_LOB     => V_API_TEXT_POTIONS,
+                AMOUNT      => V_POTION_TEXT_NEXT - V_POTION_TEXT_BEGIN,
+                DEST_OFFSET => 1,
+                SRC_OFFSET  => V_POTION_TEXT_BEGIN
+            );
+            PD_POTIONS_PARSE(V_POTION_TEXT);
+            V_POTION_TEXT_BEGIN := V_POTION_TEXT_NEXT;
+            DBMS_LOB.TRIM(V_POTION_TEXT,0);
+        END LOOP;
+    END IF;
+END PD_POTIONS_GET_TEXT;

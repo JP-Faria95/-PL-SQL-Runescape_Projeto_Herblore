@@ -1,0 +1,66 @@
+create or replace PROCEDURE PD_ITEM_GET_IDWIKI AS
+/* A procedure busca na API da Weirdgloop a informação 'id_wiki' de cada item do projeto.
+O ID Wiki representa o ID que identifica o item na lista de itens do jogo, diferente do ID_Item que representa o item no banco de dados na tabela 'herblore_item'.
+A api chamada só retorna itens que são negociáveis dentro do jogo, portanto é feita uma verificação através da própria estrutura da API:
+Itens não negocíaveis tem na página de resposta o termo 'success: false', usado como forma de validar a opção de troca do item.
+Quando não negociável, é feito o update da coluna 'tradeable' do item em questão para '0' e uma outra procedure é chamada.
+Quando negocíavel, é feito a extração das informações do id do item e o update da coluna 'tradeable' para '1'.*/
+
+V_API_LINK UTL_HTTP.REQ;
+V_API_RESP UTL_HTTP.RESP;
+V_API_TEXT VARCHAR2(4000);
+V_API_TEXT_TEMP NUMBER;
+V_API_TEXT_TEMP_BEGIN NUMBER;
+V_API_TEXT_TEMP_END NUMBER;
+V_API_TEXT_TEMP_SIZE NUMBER;
+V_API_TEXT_ITEM_IDWIKI VARCHAR2(30);
+
+
+BEGIN
+    UTL_HTTP.SET_WALLET('file:C:/app/wallets/runescape_wallet', 'jp_1kin_');
+    --UTL_HTTP.SET_PERSISTENT_CONN_SUPPORT(FALSE);
+    FOR V_ITEM IN 
+        (SELECT ITEM AS NAME FROM HERBLORE_ITEM)
+    LOOP
+        BEGIN
+            V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://api.weirdgloop.org/exchange/history/rs/latest?name='|| UTL_URL.ESCAPE(V_ITEM.NAME), 'GET');
+            
+            UTL_HTTP.SET_HEADER(
+                V_API_LINK,
+                'User-Agent',
+                'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+            );
+            
+            V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+            UTL_HTTP.READ_TEXT(V_API_RESP, V_API_TEXT);
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            
+            -- VERIFICAR SE O ITEM É NEGOCIÁVEL OU NÃO
+            V_API_TEXT_TEMP := INSTR(V_API_TEXT, '{"success":false', 1);
+            
+            -- VERIFICAR SE HÁ A PRESENÇA DE '{"success":' NO INICIO DA RESPOSTA, SE TIVER, O ITEM NÃO É NEGOCIAVEL (PROCURAR UMA FORMA DE ACHAR O ID_WIKI)
+            IF V_API_TEXT_TEMP <> 0 THEN
+                UPDATE HERBLORE_ITEM SET TRADEABLE = '0' WHERE ITEM = V_ITEM.NAME;
+                PD_ITEM_GET_IDWIKI_NOT_TRADEABLE(V_ITEM.NAME);
+                
+            -- SE NÃO HOUVER, ENTAO O ITEM É NEGOCIAVEL E FAZEMOS O UPDATE DO ID_WIKI TBM
+            ELSE
+                V_API_TEXT_TEMP_BEGIN := INSTR(V_API_TEXT, 'id":"', 1);
+                V_API_TEXT_TEMP_END := INSTR(V_API_TEXT,'","timestamp',V_API_TEXT_TEMP_BEGIN);
+                V_API_TEXT_TEMP_SIZE := V_API_TEXT_TEMP_END - (V_API_TEXT_TEMP_BEGIN + 5);
+                -- EXTRAIR A SUBSTRING DO ID DO ITEM
+                V_API_TEXT_ITEM_IDWIKI := SUBSTR(V_API_TEXT,V_API_TEXT_TEMP_BEGIN + 5, V_API_TEXT_TEMP_SIZE);
+                V_API_TEXT_ITEM_IDWIKI := TO_NUMBER(V_API_TEXT_ITEM_IDWIKI);
+                
+                UPDATE HERBLORE_ITEM SET ID_ITEM_WIKI = V_API_TEXT_ITEM_IDWIKI, TRADEABLE = '1' WHERE ITEM = V_ITEM.NAME;
+            END IF;
+            
+        EXCEPTION
+            WHEN OTHERS THEN
+                DBMS_OUTPUT.PUT_LINE(V_ITEM.NAME || ' -> ERRO: ' || DBMS_UTILITY.FORMAT_ERROR_STACK);
+                UTL_HTTP.END_RESPONSE(V_API_RESP);
+                
+        END;
+    END LOOP;
+    
+END PD_ITEM_GET_IDWIKI;

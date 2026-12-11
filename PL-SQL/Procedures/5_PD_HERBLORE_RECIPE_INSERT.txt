@@ -1,0 +1,41 @@
+/* A procedure faz o carregamento das informações recebidas na tabela 'herblore_recipe'.
+Recebe como parâmetros o id_item da poção gerada no insert em 'herblore_item', o level necessário de Herblore, a xp da produção dessa poção e a quantidade de doses produzidas.
+Retorna o id_recipe gerado após o insert em 'herblore_recipe'.
+A procedure verifica a existência dessa poção através da existência de id_item na tabela de receitas.
+Quando negativo, a procedure faz o insert da nova poção na tabela de receitas. */
+
+create or replace PROCEDURE PD_HERBLORE_RECIPE_INSERT
+(V_POTION_ID IN NUMBER,
+V_POTION_LEVEL IN NUMBER,
+V_POTION_XP IN NUMBER,
+V_POTION_DOSE IN NUMBER,
+V_RECIPE_ID OUT NUMBER)
+
+AS
+V_POTION_EXISTE NUMBER;
+V_POTION_NAME HERBLORE_ITEM.ITEM%TYPE;
+
+BEGIN
+    -- VERIFICAR SE A POTION INFORMADA JÁ ESTÁ CADASTRADA
+    SELECT COUNT(*) INTO V_POTION_EXISTE FROM HERBLORE_RECIPE WHERE ID_ITEM_RESULT = V_POTION_ID;
+    
+    -- POTION EXISTE
+    IF V_POTION_EXISTE > 0 THEN
+        SELECT ITEM INTO V_POTION_NAME FROM HERBLORE_ITEM WHERE ID_ITEM = V_POTION_ID;
+        SELECT ID_RECIPE INTO V_RECIPE_ID FROM HERBLORE_RECIPE WHERE ID_ITEM_RESULT = V_POTION_ID; 
+        DBMS_OUTPUT.PUT_LINE('A POÇÃO '||V_POTION_NAME||' JÁ ESTÁ CADASTRADA EM HERBLORE_RECIPE');
+        --RAISE_APPLICATION_ERROR(-20998, 'A POÇÃO '||V_POTION_NAME||' JÁ ESTÁ CADASTRADA EM HERBLORE_RECIPE');
+    
+    -- POTION NÃO EXISTE
+    ELSE
+        INSERT INTO HERBLORE_RECIPE (ID_ITEM_RESULT, HERB_LEVEL, HERB_XP, HERB_DOSE) VALUES (V_POTION_ID, V_POTION_LEVEL, V_POTION_XP, V_POTION_DOSE)
+        RETURNING ID_RECIPE INTO V_RECIPE_ID;
+        DBMS_OUTPUT.PUT_LINE('POÇÃO ' || V_POTION_NAME || ' CADASTRADA EM HERBLORE_RECIPE COM SUCESSO COM ID_RECIPE ' || V_RECIPE_ID);
+    END IF;
+
+EXCEPTION
+    WHEN OTHERS THEN
+        DBMS_OUTPUT.PUT_LINE('ERRO: ' || SQLCODE || ' ' || SQLERRM);
+        RAISE;
+        
+END PD_HERBLORE_RECIPE_INSERT;

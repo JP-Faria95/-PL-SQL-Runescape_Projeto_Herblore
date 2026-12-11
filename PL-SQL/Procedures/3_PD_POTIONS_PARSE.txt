@@ -1,0 +1,99 @@
+/* A procedure foi desenvolvida para extrair de forma parcial, informações de determinada poção a partir do texto enviado via parâmetro.
+No trecho da poção, como cada linha representa uma informação da poção, usamos o 'CH(10)', a quebra de linha, como delimitador para extrair cada linha na variável auxiliar.
+As iterações do loop quebram o texto de acordo com o tipo de informação: Nome da poção, level necessário, xp ao produzir, doses produzidas e lista de materiais da receita.
+Para cada informação extraida, uma procedure que realiza o procedimento de insert é chamada e recebe como parâmatro a informação em questão.
+Foi utilizado uma flag booleana 'pd_potion_is_material' pois na estrutura da API, o termo 'name' se refere tanto ao nome da poção quanto aos nomes dos materiais da receita,
+portanto a flag identifica se a iteração está extraindo o nome da poção ou de um material.*/
+
+create or replace PROCEDURE PD_POTIONS_PARSE (V_POTION_TEXT IN CLOB) AS
+
+-- VARIAVEIS --
+V_POTION_TEXT_LINE_BEGIN NUMBER := 1;          -- NÚMERO DA LINHA EM QUE A INFORMAÇÃO INICIA
+V_POTION_TEXT_LINE_END   NUMBER;               -- NÚMERO DA LINHA EM QUE A INFORMAÇÃO TERMINA
+V_POTION_TEXT_LINE_TEMP  VARCHAR2(4000);       -- GUARDA TEMPORARIAMENTE UMA LINHA ISOLADA DO CLOB 
+V_POTION_NAME            VARCHAR2(240);        -- O NOME DA POTION
+V_POTION_LEVEL           VARCHAR2(120);        -- O LEVEL NECESSÁRIO PARA CRIAR A POTION
+V_POTION_XP              VARCHAR2(120);        -- O XP DA CRIAÇÃO DESSA POTION
+V_POTION_DOSE            VARCHAR2(120);        -- A QUANTIDADE DE DOSES DA POÇÃO CRIADA
+V_POTION_MATERIAL_NAME   VARCHAR2(240);        -- O NOME DO MATERIAL PARA A POÇÃO
+V_POTION_MATERIAL_QTY    VARCHAR2(120);        -- A QUANTIDADE DO MATERIAL PARA A POÇÃO
+V_POTION_IS_MATERIAL     BOOLEAN := FALSE;     -- FLAG QUE INDICA A LEITURA DE UM MATERIAL OU NÃO NA LINHA ATUAL DA POTION
+V_ITEM_ID                NUMBER;               -- O ID DO ITEM CADASTRADO
+V_RECIPE_ID              NUMBER;               -- O ID DA RECEITA CADASTRADA
+
+BEGIN
+    LOOP
+        V_POTION_TEXT_LINE_END := DBMS_LOB.INSTR(V_POTION_TEXT, CHR(10), V_POTION_TEXT_LINE_BEGIN);
+        IF V_POTION_TEXT_LINE_END = 0 THEN
+            V_POTION_TEXT_LINE_TEMP := DBMS_LOB.SUBSTR(
+                                        V_POTION_TEXT,
+                                        DBMS_LOB.GETLENGTH(V_POTION_TEXT) - (V_POTION_TEXT_LINE_BEGIN + 1),
+                                        V_POTION_TEXT_LINE_BEGIN);
+        ELSE
+            V_POTION_TEXT_LINE_TEMP := DBMS_LOB.SUBSTR(
+                                        V_POTION_TEXT,
+                                        V_POTION_TEXT_LINE_END - V_POTION_TEXT_LINE_BEGIN,
+                                        V_POTION_TEXT_LINE_BEGIN);
+            V_POTION_TEXT_LINE_BEGIN := V_POTION_TEXT_LINE_END + 1;
+        END IF;
+        V_POTION_TEXT_LINE_TEMP := LTRIM(V_POTION_TEXT_LINE_TEMP);
+        V_POTION_TEXT_LINE_TEMP := REPLACE(V_POTION_TEXT_LINE_TEMP, ' = ', '=');                              
+        
+        IF INSTR(V_POTION_TEXT_LINE_TEMP, 'name=') = 1 AND NOT V_POTION_IS_MATERIAL THEN
+            V_POTION_NAME := REPLACE(V_POTION_TEXT_LINE_TEMP,'name="','');
+            V_POTION_NAME := REPLACE(V_POTION_NAME, '",', '');
+            
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'level=') = 1 THEN
+            V_POTION_LEVEL := REPLACE(V_POTION_TEXT_LINE_TEMP,'level=','');
+            V_POTION_LEVEL := REPLACE(V_POTION_LEVEL,',','');
+            V_POTION_LEVEL := TO_NUMBER(V_POTION_LEVEL);
+            
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'xp=') = 1 THEN
+            V_POTION_XP := REPLACE(V_POTION_TEXT_LINE_TEMP,'xp=','');
+            V_POTION_XP := REPLACE(V_POTION_XP,',','');
+            V_POTION_XP := TO_NUMBER(V_POTION_XP,'99999D99', 'NLS_NUMERIC_CHARACTERS=''.,''');
+            
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'dose=') = 1 THEN
+            V_POTION_DOSE := REPLACE(V_POTION_TEXT_LINE_TEMP,'dose=','');
+            V_POTION_DOSE := REPLACE(V_POTION_DOSE,',','');
+            V_POTION_DOSE := TO_NUMBER(V_POTION_DOSE);
+        
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'mats={') = 1 THEN
+            -- CADASTRA A POTION EM HERBLORE_ITEM
+            IF V_POTION_NAME IS NOT NULL THEN
+                PD_HERBLORE_ITEM_INSERT(V_POTION_NAME, V_ITEM_ID);
+            END IF;
+            
+            -- CADASTRA A POTION EM HERBLORE_RECIPE
+            IF V_POTION_LEVEL IS NOT NULL AND V_POTION_XP IS NOT NULL AND V_POTION_DOSE IS NOT NULL THEN
+                PD_HERBLORE_RECIPE_INSERT(V_ITEM_ID, V_POTION_LEVEL, V_POTION_XP, V_POTION_DOSE, V_RECIPE_ID);
+            END IF;
+            
+            V_POTION_IS_MATERIAL := TRUE;
+        
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'name=') = 1 AND V_POTION_IS_MATERIAL THEN
+            V_POTION_MATERIAL_NAME := REPLACE(V_POTION_TEXT_LINE_TEMP, 'name="','');
+            V_POTION_MATERIAL_NAME := REPLACE(V_POTION_MATERIAL_NAME, '",', '');
+            
+        ELSIF INSTR(V_POTION_TEXT_LINE_TEMP, 'qty=') = 1 AND V_POTION_IS_MATERIAL THEN
+            V_POTION_MATERIAL_QTY := REPLACE(V_POTION_TEXT_LINE_TEMP, 'qty=', '');
+            V_POTION_MATERIAL_QTY := REPLACE(V_POTION_MATERIAL_QTY, ',', '');
+            
+            -- CADASTRA O MATERIAL EM HERBLORE_ITEM
+            IF V_POTION_MATERIAL_NAME IS NOT NULL THEN
+                PD_HERBLORE_ITEM_INSERT(V_POTION_MATERIAL_NAME, V_ITEM_ID);
+            END IF;
+            
+            -- CADASTRA O MATERIAL EM HERBLORE_RECIPE_ITEM
+            IF V_RECIPE_ID IS NOT NULL AND V_ITEM_ID IS NOT NULL AND V_POTION_MATERIAL_QTY IS NOT NULL THEN
+                PD_HERBLORE_RECIPE_ITEM_INSERT(V_RECIPE_ID, V_ITEM_ID, V_POTION_MATERIAL_QTY);
+            END IF;
+        END IF;
+        
+        IF V_POTION_TEXT_LINE_END = 0 THEN
+            EXIT;
+        END IF;
+        
+    END LOOP;
+    
+END PD_POTIONS_PARSE;

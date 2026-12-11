@@ -1,0 +1,151 @@
+create or replace PROCEDURE PD_ITEM_GET_EXAMINE_NOT_TRADEABLE 
+/* A procedure usa a API do runescape wiki para buscar o Page ID dos itens quando não negociáveis.
+A API recebe na url o nome do item, que não pode conter as doses quando este for uma poção.
+Após tratamento do nome, a API é chamada e a resposta traz o ID da página do item no Runescape Wiki.
+Uma segunda API é chamada passando na url o 'page id' do item em questão.
+A reposta traz as informações contidas na página do item no Runescape Wiki.
+Buscamos pelo trecho que contém o 'examine' do item e utilizamos esse valor para fazer o update da coluna 'examine' na tabela 'herblore_item'. */
+
+(V_ITEM_NAME IN VARCHAR2)
+
+AS  
+V_API_LINK      UTL_HTTP.REQ;                   -- REALIZA A REQUISIÇÃO DIRETAMENTE AO ENDPOINT DA API
+V_API_RESP      UTL_HTTP.RESP;                  -- RECEBE A RESPOSTA DA REQUISIÇÃO
+V_API_TEXT_FULL CLOB;                           -- ARMAZENA O TEXTO COMPLETO EM JSON RECEBIDO PELA CHAMADA
+V_API_TEXT_TEMP VARCHAR2(32767);                -- ARMAZENA TEMPORARIAMENTE AS RESPOSTAS LIDAS EM CADA CHAMADA
+V_API_TEXT_TEMP_BEGIN NUMBER;                   -- ARMAZENA O INDICE DO INICIO DE ALGUMA SUBSTRING
+V_API_TEXT_TEMP_END NUMBER;                     -- ARMAZENA O INDICE DO FINAL DE ALGUMA SUBSTRING
+V_API_TEXT_TEMP_SIZE NUMBER;                    -- AMARZENA O TAMANHO DE CARACTERES DE UMA SUBSTRING
+V_API_TEXT_ITEM_PAGEID VARCHAR2(30);            -- O ID DA PAGINA DO ITEM ESPECIFICADO NO PARÂMETRO
+V_ITEM_NAME_DOSE NUMBER;                        -- A DOSE DO ITEM QUANDO HOUVER
+V_ITEM_NAME_REPLACE HERBLORE_ITEM.ITEM %TYPE;   -- O NOME DO ITEM AJUSTADO (SEM A DOSE E SEM ESPAÇOS)
+V_ITEM_EXAMINE HERBLORE_ITEM.EXAMINE %TYPE;     -- O TEXTO DO EXAMINE DO ITEM
+BEGIN
+
+    -- TRATA O NOME DO ITEM, RETIRANDO VALORES DE DOSES
+    V_ITEM_NAME_REPLACE := V_ITEM_NAME;
+    FOR DOSE IN 1..6
+        LOOP
+            V_ITEM_NAME_DOSE := INSTR(V_ITEM_NAME, '('||DOSE||')');
+            IF V_ITEM_NAME_DOSE <> 0 THEN
+                V_ITEM_NAME_REPLACE := REPLACE(V_ITEM_NAME, '('||DOSE||')','');
+                V_ITEM_NAME_REPLACE := TRIM(V_ITEM_NAME_REPLACE);
+                V_ITEM_NAME_DOSE := DOSE;
+                EXIT;
+            END IF;
+        END LOOP;
+    
+    
+    -- SETANDO O LOCAL E ACESSO DA ORACLE WALLET
+    UTL_HTTP.SET_WALLET('file:C:/app/wallets/runescape_wallet', 'jp_1kin_');
+    --UTL_HTTP.SET_PERSISTENT_CONN_SUPPORT(FALSE);
+    
+    -- CONSUMINDO A API DA RUNESCAPE WIKI ATRAVÉS DA REQUISIÇÃO
+     V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://runescape.wiki/api.php?action=query&list=search&srsearch='||UTL_URL.ESCAPE(V_ITEM_NAME_REPLACE)||'&format=json', 'GET');
+     
+    -- SETAMOS HEADERS PARA IDENTIFICAÇÃO DURANTE A REQUISIÇÃO
+    UTL_HTTP.SET_HEADER(
+        V_API_LINK,
+        'User-Agent',
+        'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+    );
+    
+    -- TRAZENDO A RESPOSTA DA CHAMADA, AINDA SEM LEITURA
+    V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_FULL, TRUE);
+    
+    BEGIN
+        -- UTILIZANDO UM LOOP PARA LER A RESPOSTA, ARMAZENANDO NA VARIAVEL CLOB 'V_API_TEXT_FULL'
+        LOOP
+            UTL_HTTP.READ_TEXT(V_API_RESP, V_API_TEXT_TEMP);
+            DBMS_LOB.WRITEAPPEND(V_API_TEXT_FULL, LENGTH(V_API_TEXT_TEMP), V_API_TEXT_TEMP);
+        END LOOP;
+        
+    EXCEPTION
+        -- FINALIZANDO A RESPOSTA QUANDO O BODY CHEGAR AO FIM OU QUALQUER ERRO OCORRER
+        WHEN UTL_HTTP.END_OF_BODY THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            
+        WHEN OTHERS THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            RAISE;
+    END;
+    
+    V_API_TEXT_TEMP := INSTR(V_API_TEXT_FULL, 'title":"'||V_ITEM_NAME_REPLACE, 1);
+    
+    -- SE ACHAR O ITEM COM O NOME EXATO NA PÁGINA
+    IF V_API_TEXT_TEMP > 0 THEN
+        V_API_TEXT_TEMP_BEGIN := INSTR(V_API_TEXT_FULL, 'id":', V_API_TEXT_TEMP);
+        V_API_TEXT_TEMP_END := INSTR(V_API_TEXT_FULL, ',', V_API_TEXT_TEMP_BEGIN);
+        V_API_TEXT_TEMP_SIZE := V_API_TEXT_TEMP_END - (V_API_TEXT_TEMP_BEGIN + 4);
+        V_API_TEXT_ITEM_PAGEID := SUBSTR(V_API_TEXT_FULL, V_API_TEXT_TEMP_BEGIN + 4, V_API_TEXT_TEMP_SIZE);
+        
+    -- SE NÃO ACHAR, BUSCA O PAGE ID NO TITLE MAIS PRÓXIMO
+    ELSE
+        V_API_TEXT_ITEM_PAGEID := JSON_VALUE(V_API_TEXT_FULL, '$.query.search[0].pageid');
+    END IF;
+    
+    DBMS_LOB.FREETEMPORARY(V_API_TEXT_FULL);
+    
+    -- SAI DA PROCEDURE CASO PAGE ID NÃO SEJA ENCONTRADO
+    IF V_API_TEXT_ITEM_PAGEID IS NULL THEN
+        DBMS_OUTPUT.PUT_LINE('Não foi encontrado Page ID para o item: ' ||V_ITEM_NAME);
+        RETURN;
+    END IF;
+    
+    -- CONSUMINDO A API DA RUNESCAPE WIKI ATRAVÉS DA REQUISIÇÃO
+     V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://runescape.wiki/api.php?action=query&pageids='||V_API_TEXT_ITEM_PAGEID||'&prop=revisions&rvprop=content&format=json', 'GET');
+    
+    -- SETAMOS HEADERS PARA IDENTIFICAÇÃO DURANTE A REQUISIÇÃO
+    UTL_HTTP.SET_HEADER(
+        V_API_LINK,
+        'User-Agent',
+        'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+    );
+    
+    -- TRAZENDO A RESPOSTA DA CHAMADA, AINDA SEM LEITURA
+    V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_FULL, TRUE);
+    
+    BEGIN
+        -- UTILIZANDO UM LOOP PARA LER A RESPOSTA, ARMAZENANDO NA VARIAVEL CLOB 'V_API_TEXT_FULL'
+        LOOP
+            UTL_HTTP.READ_TEXT(V_API_RESP, V_API_TEXT_TEMP);
+            DBMS_LOB.WRITEAPPEND(V_API_TEXT_FULL, LENGTH(V_API_TEXT_TEMP), V_API_TEXT_TEMP);
+        END LOOP;
+        
+    EXCEPTION
+        -- FINALIZANDO A RESPOSTA QUANDO O BODY CHEGAR AO FIM OU QUALQUER ERRO OCORRER
+        WHEN UTL_HTTP.END_OF_BODY THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            
+        WHEN OTHERS THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            RAISE;
+    END;
+    
+    -- EXAMINE DO ITEM
+    
+    IF V_ITEM_NAME_DOSE <> 0 THEN
+        V_API_TEXT_TEMP_BEGIN := INSTR(V_API_TEXT_FULL,'|examine'||V_ITEM_NAME_DOSE||' = ',1);
+        V_API_TEXT_TEMP_BEGIN := V_API_TEXT_TEMP_BEGIN +12;
+    ELSE
+        V_API_TEXT_TEMP_BEGIN := INSTR(V_API_TEXT_FULL,'|examine = ',1);
+        V_API_TEXT_TEMP_BEGIN := V_API_TEXT_TEMP_BEGIN + 11;
+    END IF;
+    V_API_TEXT_TEMP_END := INSTR(V_API_TEXT_FULL, '\n', V_API_TEXT_TEMP_BEGIN);
+    V_API_TEXT_TEMP_SIZE := V_API_TEXT_TEMP_END - V_API_TEXT_TEMP_BEGIN;
+    V_ITEM_EXAMINE := SUBSTR(V_API_TEXT_FULL, V_API_TEXT_TEMP_BEGIN, V_API_TEXT_TEMP_SIZE);
+    
+    IF V_ITEM_EXAMINE IS NULL THEN
+        DBMS_OUTPUT.PUT_LINE('Examine é null! ' || V_ITEM_EXAMINE);
+        DBMS_OUTPUT.PUT_LINE('O temp begin ' || V_API_TEXT_TEMP_BEGIN);
+    END IF;
+    -- UPDATE DO EXAMINE E ID WIKI
+    UPDATE HERBLORE_ITEM SET EXAMINE = V_ITEM_EXAMINE WHERE ITEM = V_ITEM_NAME;
+  
+END PD_ITEM_GET_EXAMINE_NOT_TRADEABLE;

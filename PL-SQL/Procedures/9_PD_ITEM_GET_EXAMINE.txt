@@ -1,0 +1,66 @@
+create or replace PROCEDURE PD_ITEM_GET_EXAMINE AS 
+/* A procedure chama a API da weirdgloop chisel, que devolve a lista de itens negóciaveis do jogo com a descrição de cada um.
+A descrição, ou Examine, descreve brevemente o item como visto no jogo.
+A resposta é utilizada num laço de repetição, que busca a cada iteração, o trecho 'examine' de cada item da tabela 'herblore_item'.
+Cada examine está atrelado a um id_wiki de um item registrado no banco de dados do projeto.
+A variavel auxiliar 'v_api_text_examine' é utilizada para fazer o update da coluna 'examine' na tabela 'herblore_item'.
+Par aos itens não negociáveis, no qual não estão na resposta da API, uma outra procedure é chamada para buscar essa opção. */
+
+V_API_LINK         UTL_HTTP.REQ;               -- REALIZA A REQUISIÇÃO DIRETAMENTE AO ENDPOINT DA API
+V_API_RESP         UTL_HTTP.RESP;              -- RECEBE A RESPOSTA DA REQUISIÇÃO
+V_API_TEXT_TEMP    VARCHAR2(32767);            -- ARMAZENA TEMPORARIAMENTE AS RESPOSTAS LIDAS EM CADA CHAMADA
+V_API_TEXT_FULL    CLOB;                       -- ARMAZENA O TEXTO COMPLETO EM JSON RECEBIDO PELA CHAMADA
+V_API_ITEM_EXAMINE HERBLORE_ITEM.EXAMINE%TYPE; -- O TEXTO DO EXAMINE DO ITEM
+
+BEGIN
+
+    -- SETANDO O LOCAL E ACESSO DA ORACLE WALLET
+    UTL_HTTP.SET_WALLET('file:C:/app/wallets/runescape_wallet', 'jp_1kin_');
+    --UTL_HTTP.SET_PERSISTENT_CONN_SUPPORT(FALSE);
+    
+    -- CONSUMINDO A API DA RUNESCAPE WIKI ATRAVÉS DA REQUISIÇÃO
+     V_API_LINK := UTL_HTTP.BEGIN_REQUEST('https://chisel.weirdgloop.org/gazproj/gazbot/rs_dump.json', 'GET');
+     
+    -- SETAMOS HEADERS PARA IDENTIFICAÇÃO DURANTE A REQUISIÇÃO
+    UTL_HTTP.SET_HEADER(
+        V_API_LINK,
+        'User-Agent',
+        'oracle-herblore-etl/1.0 (Oracle Database 21c XE; academic project; by Factorn on RS3)'
+    );
+    
+    -- TRAZENDO A RESPOSTA DA CHAMADA, AINDA SEM LEITURA
+    V_API_RESP := UTL_HTTP.GET_RESPONSE(V_API_LINK);
+    
+    -- INICIANDO AS VARIÁVEIS CLOB VAZIAS
+    DBMS_LOB.CREATETEMPORARY(V_API_TEXT_FULL, TRUE);
+    
+    BEGIN
+        -- UTILIZANDO UM LOOP PARA LER A RESPOSTA, ARMAZENANDO NA VARIAVEL CLOB 'V_API_TEXT'
+        LOOP
+            UTL_HTTP.READ_TEXT(V_API_RESP, V_API_TEXT_TEMP);
+            DBMS_LOB.WRITEAPPEND(V_API_TEXT_FULL, LENGTH(V_API_TEXT_TEMP), V_API_TEXT_TEMP);
+        END LOOP;
+        
+    EXCEPTION
+        -- FINALIZANDO A RESPOSTA QUANDO O BODY CHEGAR AO FIM OU QUALQUER ERRO OCORRER
+        WHEN UTL_HTTP.END_OF_BODY THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            
+        WHEN OTHERS THEN
+            UTL_HTTP.END_RESPONSE(V_API_RESP);
+            RAISE;
+    END;
+    
+    -- UTILIZANDO O ID_ITEM_WIKI PARA BUSCAR O 'EXAMINE' NO CLOB 'V_API_TEXT_FULL'
+    FOR ITEM IN
+        (SELECT ID_ITEM_WIKI, ITEM AS NAME FROM HERBLORE_ITEM)
+    LOOP
+        V_API_ITEM_EXAMINE := JSON_VALUE(V_API_TEXT_FULL,'$."' || ITEM.ID_ITEM_WIKI || '".examine');
+        IF V_API_ITEM_EXAMINE IS NOT NULL THEN
+            UPDATE HERBLORE_ITEM SET EXAMINE = V_API_ITEM_EXAMINE WHERE ID_ITEM_WIKI = ITEM.ID_ITEM_WIKI;
+        ELSE
+            PD_ITEM_GET_EXAMINE_NOT_TRADEABLE(ITEM.NAME);
+        END IF;
+    END LOOP;
+    
+END PD_ITEM_GET_EXAMINE;
